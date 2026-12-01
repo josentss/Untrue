@@ -24,3 +24,30 @@ export function messageKeys(key) {
     const jids = direct ? [direct,userJid(key.remoteJidAlt)].filter(Boolean) : [key.remoteJid];
     return [...new Set(jids)].map(jid => jid + ':' + key.id);
 }
+
+// Accept an international phone number (with optional +), or an explicit PN/LID JID.
+// Never infer a phone number by comparing the numeric part of a LID.
+export function configuredOwner(value) {
+    if(typeof value!=='string')return null;
+    const clean=value.trim();
+    if(/^\+?[1-9]\d{6,14}$/.test(clean))return clean.replace(/^\+/,'')+'@s.whatsapp.net';
+    return userJid(clean);
+}
+export async function authorizeStatsOwner(key, owner, lidMapping) {
+    const id=configuredOwner(owner);
+    if(!id)return false;
+    const senders=senderJids(key);
+    if(senders.includes(id))return true;
+    // The verified sender PN, if present, is authoritative. Use only the local
+    // Baileys reverse mapping for a LID-only sender, not a network lookup.
+    if(!id.endsWith('@s.whatsapp.net')||senders.some(j=>j.endsWith('@s.whatsapp.net')))return false;
+    if(typeof lidMapping?.getPNForLID!=='function')return false;
+    for(const lid of senders.filter(j=>j.endsWith('@lid'))){
+        try {
+            if(userJid(await lidMapping.getPNForLID(lid))===id)return true;
+        }catch{
+            // Missing/failed mapping must never grant access.
+        }
+    }
+    return false;
+}

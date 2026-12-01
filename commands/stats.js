@@ -1,4 +1,4 @@
-import { isOwner, senderIdentity } from '../core/identity.js';
+import { authorizeStatsOwner, senderIdentity } from '../core/identity.js';
 export class StatsManager {
     constructor(maxUsers=10000) {
         this.maxUsers=maxUsers;
@@ -38,7 +38,6 @@ export class StatsManager {
 }
 
 const statsManager = new StatsManager();
-const CREATOR_ID = process.env.BOT_OWNER_JID;
 
 
 export async function statsCommand(sock, m, args) {
@@ -46,7 +45,7 @@ export async function statsCommand(sock, m, args) {
     const participant = m.key.participant;
 
     try {
-        if (!isOwner(m.key, CREATOR_ID)) {
+        if (!await authorizeStatsOwner(m.key, process.env.BOT_OWNER_JID, sock.signalRepository?.lidMapping)) {
             await sock.sendMessage(remoteJid, {
                 text: 'Este comando solo está disponible para el creador.'
             }, { quoted: m });
