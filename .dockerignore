@@ -11,3 +11,8 @@ temp
 logs
 .cache
 *.traineddata
+
+# Documentation and CI definitions do not participate in runtime builds.
+.github
+README.md
+.gitignore

@@ -15,7 +15,18 @@ jobs:
           node-version: '22'
       - run: npm run verify
       - run: npm test
-      - run: docker build -t untrue-ci .
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Build Docker image with reusable layer cache
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          load: true
+          push: false
+          tags: untrue-ci:latest
+          cache-from: type=gha,scope=untrue-ci
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,scope=untrue-ci,mode=min,ignore-error=true' || '' }}
       - name: Installed runtime dependency tree
         run: docker run --rm --entrypoint npm untrue-ci ls --omit=dev --all --json > runtime-dependencies.json
       - name: Docker image size
