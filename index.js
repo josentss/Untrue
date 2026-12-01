@@ -18,9 +18,15 @@ const server = app.listen(port, '0.0.0.0', () => { console.log('Untrue HTTP en p
 let shuttingDown = false;
 async function shutdown(code = 0) {
     if (shuttingDown) return; shuttingDown = true;
-    const timer = setTimeout(() => process.exit(1), 10000); timer.unref();
+    console.log('Cierre ordenado de Untrue iniciado');
+    const timer = setTimeout(() => {console.error('Tiempo de cierre agotado');process.exit(1);},10000);
     server.close();
-    try { await stopBot(); } finally { process.exit(code); }
+    try{
+        await stopBot();
+        console.log('Cierre ordenado de Untrue completado');
+    }catch{
+        code=1;console.error('No se completó el cierre ordenado; sesión conservada');
+    }finally{clearTimeout(timer);process.exit(code);}
 }
 process.once('SIGTERM', () => void shutdown());
 process.once('SIGINT', () => void shutdown());
