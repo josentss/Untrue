@@ -4,7 +4,7 @@ import { openAuthStore } from '../core/authStore.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-for (const name of ['makeWASocket','makeCacheableSignalKeyStore','initAuthCreds','downloadMediaMessage','downloadContentFromMessage']) assert.equal(typeof wa[name],'function',name);
+for (const name of ['makeWASocket','makeCacheableSignalKeyStore','initAuthCreds','downloadMediaMessage','downloadContentFromMessage','fetchLatestWaWebVersion']) assert.equal(typeof wa[name],'function',name);
 assert.equal(typeof wa.proto.Message.AppStateSyncKeyData.fromObject,'function');
 assert.ok(wa.DisconnectReason);
 const dir=await mkdtemp(join(tmpdir(),'untrue-proto-smoke-'));
