@@ -14,9 +14,11 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { createVersionRecovery } from './core/waVersionRecovery.js';
 import { createSessionRecovery, disconnectCategory } from './core/waSessionRecovery.js';
 import { installStatusAck, createReceiveHealth } from './core/waReceiveHealth.js';
+import { createWaVersionStore } from './core/waVersionStore.js';
+import { finishWaShutdown } from './core/waShutdown.js';
 
 const logger = Pino({ level: process.env.LOG_LEVEL || 'info', redact: ['key.remoteJid', 'key.participant', 'msgAttrs.from', 'msgAttrs.participant', 'qr'] });
-const versionRecovery = createVersionRecovery({fetchVersion:fetchLatestWaWebVersion,logger});
+const versionRecovery = createVersionRecovery({fetchVersion:fetchLatestWaWebVersion,logger,store:createWaVersionStore(authDir)});
 const sessionRecovery = createSessionRecovery();
 const receiveHealth = createReceiveHealth();
 let syncTimer;
@@ -96,7 +98,10 @@ export async function connectToWhatsApp() {
                 const phase=receiveHealth.update(update);
                 if(phase==='ready'){
                     clearTimeout(syncTimer);syncTimer=undefined;
-                    if(status!=='connected')logger.info('WhatsApp conectado; notificaciones pendientes recibidas');
+                    if(status!=='connected'){
+                        logger.info('WhatsApp conectado; notificaciones pendientes recibidas');
+                        versionRecovery.confirmed(version);
+                    }
                     status='connected';
                 }else if(phase==='synchronizing'&&connection==='open'){
                     status='synchronizing';
@@ -188,9 +193,14 @@ export async function connectToWhatsApp() {
 export async function stopBot() {
     stopping = true; generation++; status = 'stopping'; clearTimeout(timer); clearTimeout(syncTimer);
     const current = socket; socket = undefined;
-    current?.end(undefined);
-    await pendingCredentials;
-    await currentAuth?.flush();
-    clearInterval(summaryTimer); lag.disable(); protocolLogger.flush();
-    sentCache.close(); retryCache.close();
+    try{
+        await finishWaShutdown({
+            socket:current,
+            flushCredentials:async()=>{await pendingCredentials;await currentAuth?.flush();},
+            flushVersion:()=>versionRecovery.flush()
+        });
+    }finally{
+        clearInterval(summaryTimer); lag.disable(); protocolLogger.flush();
+        sentCache.close(); retryCache.close();
+    }
 }
