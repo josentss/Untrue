@@ -12,9 +12,11 @@ import { eventAge, historyPolicy } from './core/messageTiming.js';
 import { stickerAudioCache } from './core/stickerAudioCache.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { createVersionRecovery } from './core/waVersionRecovery.js';
+import { createSessionRecovery, disconnectCategory } from './core/waSessionRecovery.js';
 
 const logger = Pino({ level: process.env.LOG_LEVEL || 'info', redact: ['key.remoteJid', 'key.participant', 'msgAttrs.from', 'msgAttrs.participant', 'qr'] });
 const versionRecovery = createVersionRecovery({fetchVersion:fetchLatestWaWebVersion,logger});
+const sessionRecovery = createSessionRecovery();
 const protocolLogger = createProtocolLogger(logger, {level:process.env.BAILEYS_LOG_LEVEL || 'warn'});
 const lag = monitorEventLoopDelay({ resolution: 20 }); lag.enable();
 const summaryTimer = setInterval(() => { protocolLogger.flush(); const maxMs = Math.round(lag.max / 1e6); if (maxMs > 500) logger.warn({maxMs,p99Ms:Math.round(lag.percentile(99)/1e6)}, 'Demora del event loop'); lag.reset(); }, 60000); summaryTimer.unref();
@@ -29,9 +31,9 @@ let generation = 0;
 let currentAuth;
 let authFailed = false;
 export const connectionStatus = () => status;
-function retry(immediate = false) {
+function retry(immediate = false, delayOverride) {
     if (stopping || timer) return;
-    const delay = immediate ? 1000 : Math.min(60000, 2000 * 2 ** Math.min(attempts++, 5)) + Math.floor(Math.random() * 500);
+    const delay = delayOverride ?? (immediate ? 1000 : Math.min(60000, 2000 * 2 ** Math.min(attempts++, 5)) + Math.floor(Math.random() * 500));
     timer = setTimeout(() => { timer = undefined; void connectToWhatsApp(); }, delay);
 }
 function cacheMessage(message) {
@@ -80,10 +82,23 @@ export async function connectToWhatsApp() {
                 logger.info('Escanea el QR desde Dispositivos vinculados');
                 QRCode.generate(qr, { small: true });
             }
-            if (connection === 'open') { attempts = 0; versionRecovery.connected(); status = 'connected'; logger.info('WhatsApp conectado'); }
+            if (connection === 'open') { attempts = 0; versionRecovery.connected(); sessionRecovery.connected(); status = 'connected'; logger.info('WhatsApp conectado'); }
             if (connection === 'close') {
                 socket = undefined;
-                const code = lastDisconnect?.error?.output?.statusCode;
+                const error = lastDisconnect?.error;
+                const code = error?.output?.statusCode;
+                const recovery = sessionRecovery.closed(code);
+                if (code === DisconnectReason.badSession && recovery) {
+                    const diagnostic = {code, category:disconnectCategory(error), attempt:recovery.attempt, connectedMs:recovery.connectedMs};
+                    if (!recovery.retry) {
+                        status = 'requires_attention';
+                        logger.warn(diagnostic, 'Error 500 persistente; recuperación agotada. Sesión conservada; revisar vinculación.');
+                        return;
+                    }
+                    status = 'disconnected';
+                    logger.warn({...diagnostic,retryInMs:recovery.delay}, 'Error 500: se intentará reconectar con la sesión existente');
+                    retry(false,recovery.delay); return;
+                }
                 if (code === 405) {
                     if (!versionRecovery.rejected()) {
                         status = 'requires_attention';
@@ -94,7 +109,7 @@ export async function connectToWhatsApp() {
                     logger.warn({code}, 'Rechazo 405: se consultará la revisión vigente de WhatsApp Web');
                     retry(); return;
                 }
-                if ([DisconnectReason.loggedOut, DisconnectReason.connectionReplaced, DisconnectReason.badSession, DisconnectReason.forbidden, DisconnectReason.multideviceMismatch].includes(code) && code !== undefined) {
+                if ([DisconnectReason.loggedOut, DisconnectReason.connectionReplaced, DisconnectReason.forbidden, DisconnectReason.multideviceMismatch].includes(code) && code !== undefined) {
                     status = 'requires_attention'; logger.warn({ code }, 'Sesión cerrada: revisar vinculación. No se borrará automáticamente.'); return;
                 }
                 status = 'disconnected'; logger.warn({ code }, 'WhatsApp desconectado');
