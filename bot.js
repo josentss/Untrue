@@ -1,4 +1,4 @@
-import { makeWASocket, makeCacheableSignalKeyStore, DisconnectReason, BufferJSON, initAuthCreds, proto } from 'baileys';
+import { makeWASocket, makeCacheableSignalKeyStore, DisconnectReason, BufferJSON, initAuthCreds, proto, fetchLatestWaWebVersion } from 'baileys';
 import QRCode from 'qrcode-terminal';
 import Pino from 'pino';
 import NodeCache from 'node-cache';
@@ -11,8 +11,10 @@ import { JobQueue } from './core/queue.js';
 import { eventAge, historyPolicy } from './core/messageTiming.js';
 import { stickerAudioCache } from './core/stickerAudioCache.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { createVersionRecovery } from './core/waVersionRecovery.js';
 
 const logger = Pino({ level: process.env.LOG_LEVEL || 'info', redact: ['key.remoteJid', 'key.participant', 'msgAttrs.from', 'msgAttrs.participant', 'qr'] });
+const versionRecovery = createVersionRecovery({fetchVersion:fetchLatestWaWebVersion,logger});
 const protocolLogger = createProtocolLogger(logger, {level:process.env.BAILEYS_LOG_LEVEL || 'warn'});
 const lag = monitorEventLoopDelay({ resolution: 20 }); lag.enable();
 const summaryTimer = setInterval(() => { protocolLogger.flush(); const maxMs = Math.round(lag.max / 1e6); if (maxMs > 500) logger.warn({maxMs,p99Ms:Math.round(lag.percentile(99)/1e6)}, 'Demora del event loop'); lag.reset(); }, 60000); summaryTimer.unref();
@@ -51,7 +53,10 @@ export async function connectToWhatsApp() {
         currentAuth = auth;
         const { state, saveCreds } = auth;
         if (stopping || epoch !== generation) return;
+        const version = await versionRecovery.resolve();
+        if (stopping || epoch !== generation || authFailed) return;
         const sock = makeWASocket({
+            ...(version ? {version} : {}),
             auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, protocolLogger) },
             logger:protocolLogger, markOnlineOnConnect: false, syncFullHistory: false,
             shouldSyncHistoryMessage: historyPolicy(state.creds, proto.HistorySync.HistorySyncType),
@@ -75,10 +80,20 @@ export async function connectToWhatsApp() {
                 logger.info('Escanea el QR desde Dispositivos vinculados');
                 QRCode.generate(qr, { small: true });
             }
-            if (connection === 'open') { attempts = 0; status = 'connected'; logger.info('WhatsApp conectado'); }
+            if (connection === 'open') { attempts = 0; versionRecovery.connected(); status = 'connected'; logger.info('WhatsApp conectado'); }
             if (connection === 'close') {
                 socket = undefined;
                 const code = lastDisconnect?.error?.output?.statusCode;
+                if (code === 405) {
+                    if (!versionRecovery.rejected()) {
+                        status = 'requires_attention';
+                        logger.warn({code}, 'Rechazo 405 persistente; revisar compatibilidad de WhatsApp Web antes de reiniciar. Sesión conservada.');
+                        return;
+                    }
+                    status = 'disconnected';
+                    logger.warn({code}, 'Rechazo 405: se consultará la revisión vigente de WhatsApp Web');
+                    retry(); return;
+                }
                 if ([DisconnectReason.loggedOut, DisconnectReason.connectionReplaced, DisconnectReason.badSession, DisconnectReason.forbidden, DisconnectReason.multideviceMismatch].includes(code) && code !== undefined) {
                     status = 'requires_attention'; logger.warn({ code }, 'Sesión cerrada: revisar vinculación. No se borrará automáticamente.'); return;
                 }
