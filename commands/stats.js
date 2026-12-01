@@ -1,6 +1,8 @@
 import { isOwner, senderIdentity } from '../core/identity.js';
-class StatsManager {
-    constructor() {
+export class StatsManager {
+    constructor(maxUsers=10000) {
+        this.maxUsers=maxUsers;
+        this.saturated=false;
         this.startTime = new Date();
         this.totalCommands = 0;
         this.uniqueUsers = new Set();
@@ -8,7 +10,8 @@ class StatsManager {
 
     recordCommand(commandName, userId) {
         this.totalCommands++;
-        this.uniqueUsers.add(userId);
+        if(this.uniqueUsers.size<this.maxUsers)this.uniqueUsers.add(userId);
+        else if(!this.uniqueUsers.has(userId))this.saturated=true;
     }
 
     getStats() {
@@ -21,6 +24,7 @@ class StatsManager {
             uptime: hours === 0 ? `${minutes}m` : `${hours}h ${minutes}m`,
             totalCommands: this.totalCommands,
             uniqueUsers: this.uniqueUsers.size,
+            usersLowerBound:this.saturated,
             memoryUsage: `${memoryMB} MB`
         };
     }
@@ -28,6 +32,7 @@ class StatsManager {
     resetStats() {
         this.totalCommands = 0;
         this.uniqueUsers.clear();
+        this.saturated=false;
         this.startTime = new Date();
     }
 }
@@ -52,7 +57,7 @@ export async function statsCommand(sock, m, args) {
         let text = `*Estadísticas*\n\n`;
         text += `Uptime: ${stats.uptime}\n`;
         text += `Memoria: ${stats.memoryUsage}\n`;
-        text += `Usuarios: ${stats.uniqueUsers}\n`;
+        text += `Usuarios: ${stats.usersLowerBound?'≥ ':''}${stats.uniqueUsers}\n`;
         text += `Comandos: ${stats.totalCommands}`;
 
         if (args[0] === 'reset') {

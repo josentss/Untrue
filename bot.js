@@ -8,6 +8,8 @@ import { messageKeys } from './core/identity.js';
 import { authDir, maxJobs } from './core/config.js';
 import { normalizedMessage, commandOf, RecentKeys } from './core/messages.js';
 import { JobQueue } from './core/queue.js';
+import { tempManager, processSnapshot } from './core/process.js';
+import { createResourceSampler } from './core/runtimeResources.js';
 import { eventAge, historyPolicy } from './core/messageTiming.js';
 import { stickerAudioCache } from './core/stickerAudioCache.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
@@ -29,6 +31,21 @@ const seen = new RecentKeys();
 const retryCache = new NodeCache({ stdTTL: 600, maxKeys: 10000, useClones: false, checkperiod: 60 });
 const sentCache = new NodeCache({ stdTTL: 600, maxKeys: 1000, useClones: false, checkperiod: 60 });
 const jobs = new JobQueue(maxJobs);
+const lightJobs = new JobQueue(4,12,30000);
+const sampleResources=createResourceSampler();
+let resourceBusy=false;
+const resourceTimer=setInterval(async()=>{
+    if(resourceBusy||stopping)return;
+    resourceBusy=true;
+    try{
+        const sample={...sampleResources(),...processSnapshot(),media:jobs.snapshot(),light:lightJobs.snapshot(),temp:tempManager.snapshot()};
+        logger.info(sample,'Resumen de recursos de Untrue (proceso Node)');
+        await tempManager.sweep();
+        const disk=await tempManager.disk().catch(()=>null);
+        if(disk)logger[disk.freeMiB<512?'warn':'info'](disk,'Espacio del sistema de archivos temporal');
+    }catch{logger.warn('No se pudo obtener resumen de recursos');}
+    finally{resourceBusy=false;}
+},300000);resourceTimer.unref();
 const lightweight = new Set(['ping', 'menu', 'help', 'info', 'stats', 'bcv', 'usdt']);
 let socket, timer, connecting = false, stopping = false, attempts = 0, status = 'starting';
 let pendingCredentials = Promise.resolve();
@@ -79,7 +96,7 @@ export async function connectToWhatsApp() {
         sock.ev.on('creds.update', () => {
             pendingCredentials = pendingCredentials.then(() => saveCreds()).catch(() => {
                 authFailed = true; status = 'requires_attention'; logger.error('No se pudieron guardar las credenciales; conexión detenida');
-                if (socket === sock) { socket = undefined; sock.end(undefined); }
+                if (socket === sock) { socket = undefined; jobs.cancelPending(epoch); lightJobs.cancelPending(epoch); void Promise.resolve().then(()=>sock.end(undefined)).catch(()=>logger.warn('No se pudo cerrar socket tras fallo de credenciales')); }
             });
         });
         sock.ev.on('connection.update', update => {
@@ -123,6 +140,7 @@ export async function connectToWhatsApp() {
             if (connection === 'close') {
                 clearTimeout(syncTimer); syncTimer=undefined; socketOpen=false;
                 socket = undefined;
+                jobs.cancelPending(epoch); lightJobs.cancelPending(epoch);
                 const error = lastDisconnect?.error;
                 const code = error?.output?.statusCode;
                 const recovery = sessionRecovery.closed(code);
@@ -170,17 +188,19 @@ export async function connectToWhatsApp() {
                 const incomingAgeMs = eventAge(raw.messageTimestamp, receivedAt);
                 logger.info({command:command.name, incomingAgeMs}, 'Comando recibido');
                 const execute = async () => {
-                    if (socket !== sock || !socketOpen || !['connected','synchronizing'].includes(status)) return;
+                    if (stopping || socket !== sock || !socketOpen || !['connected','synchronizing'].includes(status)) return;
                     const started = Date.now();
                     const { handleCommand } = await import('./commands/commandHandler.js');
                     await handleCommand(sock, m, command.name, command.args);
                     logger.info({ command: command.name, ms: Date.now() - started, queueMs:started-receivedAt, incomingAgeMs, ...(incomingAgeMs === null ? {} : {estimatedTotalMs:incomingAgeMs+Date.now()-receivedAt}) }, 'Comando procesado');
                 };
-                const task = lightweight.has(command.name) ? execute() : jobs.run(execute);
+                const task = (lightweight.has(command.name)?lightJobs:jobs).run(execute,{scope:epoch});
                 task.catch(async error => {
-                    logger.warn({ command: command.name, type: error?.name }, 'Comando fallido');
+                    if(error?.code==='QUEUE_CANCELLED')return;
+                    const busy=error?.code==='QUEUE_BUSY',expired=error?.code==='QUEUE_EXPIRED';
+                    logger.warn({command:command.name,type:busy?'queue_busy':expired?'queue_expired':error?.name},'Comando fallido');
                     if (socket === sock && socketOpen && ['connected','synchronizing'].includes(status)) {
-                        await sock.sendMessage(m.key.remoteJid, { text: 'No se pudo procesar el comando. Intenta nuevamente.' }, { quoted: m }).catch(() => {});
+                        await sock.sendMessage(m.key.remoteJid, { text: busy?'El bot está ocupado. Intenta nuevamente.':expired?'La espera fue demasiado larga. Intenta nuevamente.':'No se pudo procesar el comando. Intenta nuevamente.' }, { quoted: m }).catch(() => {});
                     }
                 });
             }
@@ -191,7 +211,8 @@ export async function connectToWhatsApp() {
     } finally { connecting = false; }
 }
 export async function stopBot() {
-    stopping = true; generation++; status = 'stopping'; clearTimeout(timer); clearTimeout(syncTimer);
+    stopping = true; generation++; status = 'stopping'; clearTimeout(timer); clearTimeout(syncTimer); clearInterval(resourceTimer);
+    jobs.close(); lightJobs.close();
     const current = socket; socket = undefined;
     try{
         await finishWaShutdown({
