@@ -13,10 +13,13 @@ import { stickerAudioCache } from './core/stickerAudioCache.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { createVersionRecovery } from './core/waVersionRecovery.js';
 import { createSessionRecovery, disconnectCategory } from './core/waSessionRecovery.js';
+import { installStatusAck, createReceiveHealth } from './core/waReceiveHealth.js';
 
 const logger = Pino({ level: process.env.LOG_LEVEL || 'info', redact: ['key.remoteJid', 'key.participant', 'msgAttrs.from', 'msgAttrs.participant', 'qr'] });
 const versionRecovery = createVersionRecovery({fetchVersion:fetchLatestWaWebVersion,logger});
 const sessionRecovery = createSessionRecovery();
+const receiveHealth = createReceiveHealth();
+let syncTimer;
 const protocolLogger = createProtocolLogger(logger, {level:process.env.BAILEYS_LOG_LEVEL || 'warn'});
 const lag = monitorEventLoopDelay({ resolution: 20 }); lag.enable();
 const summaryTimer = setInterval(() => { protocolLogger.flush(); const maxMs = Math.round(lag.max / 1e6); if (maxMs > 500) logger.warn({maxMs,p99Ms:Math.round(lag.percentile(99)/1e6)}, 'Demora del event loop'); lag.reset(); }, 60000); summaryTimer.unref();
@@ -66,6 +69,9 @@ export async function connectToWhatsApp() {
             getMessage: async key => messageKeys(key).map(k=>sentCache.get(k)).find(Boolean)
         });
         socket = sock;
+        receiveHealth.resetSocket();
+        installStatusAck(sock,logger);
+        let socketOpen=false, firstIncoming=false;
         const originalSend = sock.sendMessage.bind(sock);
         sock.sendMessage = async (...args) => { const result = await originalSend(...args); cacheMessage(result); stickerAudioCache.remember(result); return result; };
         sock.ev.on('creds.update', () => {
@@ -82,8 +88,35 @@ export async function connectToWhatsApp() {
                 logger.info('Escanea el QR desde Dispositivos vinculados');
                 QRCode.generate(qr, { small: true });
             }
-            if (connection === 'open') { attempts = 0; versionRecovery.connected(); sessionRecovery.connected(); status = 'connected'; logger.info('WhatsApp conectado'); }
+            if (connection === 'open') {
+                attempts = 0; versionRecovery.connected(); sessionRecovery.connected(); socketOpen = true;
+                logger.info('WhatsApp: conexión abierta; comprobando notificaciones pendientes');
+            }
+            if(connection !== 'close') {
+                const phase=receiveHealth.update(update);
+                if(phase==='ready'){
+                    clearTimeout(syncTimer);syncTimer=undefined;
+                    if(status!=='connected')logger.info('WhatsApp conectado; notificaciones pendientes recibidas');
+                    status='connected';
+                }else if(phase==='synchronizing'&&connection==='open'){
+                    status='synchronizing';
+                    clearTimeout(syncTimer);
+                    syncTimer=setTimeout(()=>{
+                        syncTimer=undefined;
+                        if(stopping||authFailed||socket!==sock||epoch!==generation)return;
+                        const action=receiveHealth.timeout();
+                        if(action==='retry'){
+                            logger.warn('Sincronización pendiente tras 120 s; se reconectará con la sesión existente');
+                            void Promise.resolve(sock.end(undefined)).catch(()=>logger.warn('No se pudo cerrar la conexión bloqueada'));
+                        }else if(action==='attention'){
+                            logger.warn('Sincronización pendiente: recuperación agotada; revisar recepción de mensajes');
+                        }
+                    },120000);
+                    syncTimer.unref();
+                }
+            }
             if (connection === 'close') {
+                clearTimeout(syncTimer); syncTimer=undefined; socketOpen=false;
                 socket = undefined;
                 const error = lastDisconnect?.error;
                 const code = error?.output?.statusCode;
@@ -121,7 +154,8 @@ export async function connectToWhatsApp() {
             for (const raw of messages || []) {
                 if (raw.key?.fromMe) cacheMessage(raw);
                 if (type === 'notify' && !requestId) stickerAudioCache.remember(raw);
-                if (type !== 'notify' || requestId || status !== 'connected') continue;
+                if (type !== 'notify' || requestId || !socketOpen || !['connected','synchronizing'].includes(status)) continue;
+                if(!firstIncoming&&!raw.key?.fromMe&&raw.message){firstIncoming=true;logger.info('Primer mensaje entrante recibido después de conectar');}
                 const m = normalizedMessage(raw);
                 const command = commandOf(m);
                 if (!command) continue;
@@ -131,7 +165,7 @@ export async function connectToWhatsApp() {
                 const incomingAgeMs = eventAge(raw.messageTimestamp, receivedAt);
                 logger.info({command:command.name, incomingAgeMs}, 'Comando recibido');
                 const execute = async () => {
-                    if (socket !== sock || status !== 'connected') return;
+                    if (socket !== sock || !socketOpen || !['connected','synchronizing'].includes(status)) return;
                     const started = Date.now();
                     const { handleCommand } = await import('./commands/commandHandler.js');
                     await handleCommand(sock, m, command.name, command.args);
@@ -140,7 +174,7 @@ export async function connectToWhatsApp() {
                 const task = lightweight.has(command.name) ? execute() : jobs.run(execute);
                 task.catch(async error => {
                     logger.warn({ command: command.name, type: error?.name }, 'Comando fallido');
-                    if (socket === sock && status === 'connected') {
+                    if (socket === sock && socketOpen && ['connected','synchronizing'].includes(status)) {
                         await sock.sendMessage(m.key.remoteJid, { text: 'No se pudo procesar el comando. Intenta nuevamente.' }, { quoted: m }).catch(() => {});
                     }
                 });
@@ -152,7 +186,7 @@ export async function connectToWhatsApp() {
     } finally { connecting = false; }
 }
 export async function stopBot() {
-    stopping = true; generation++; status = 'stopping'; clearTimeout(timer);
+    stopping = true; generation++; status = 'stopping'; clearTimeout(timer); clearTimeout(syncTimer);
     const current = socket; socket = undefined;
     current?.end(undefined);
     await pendingCredentials;
