@@ -23,6 +23,7 @@ Bot de WhatsApp no oficial con Baileys 7.0.0-rc14, Node.js 22 y Docker. Una sola
 | #toi, #toimg [página] | PDF, Word o Excel a imagen |
 | #tot, #totext [idioma] | OCR o transcripción |
 | #traducir, #trans destino [origen] | Traducción de texto citado |
+| #ia [pregunta] | Asistente de IA (OpenRouter); también responde a un mensaje citado |
 | #qr [texto] | QR de texto/enlace |
 | #bcv, #usdt | Cotizaciones compactas |
 
@@ -46,6 +47,7 @@ Las descargas admiten enlaces citados; YouTube y SoundCloud también búsquedas.
 | LOG_LEVEL, BAILEYS_LOG_LEVEL | Logs; info/warn por defecto |
 | BOT_OWNER_JID | Teléfono internacional (solo dígitos, + opcional), JID PN o LID autorizado para estadísticas |
 | ASSEMBLYAI_KEY | Transcripción externa, opcional |
+| OPENROUTER_API_KEY, OPENROUTER_MODEL, IA_COOLDOWN_SECONDS, IA_DAILY_LIMIT, IA_MAX_TOKENS | Comando #ia: la clave es obligatoria, el resto opcional. Envía el texto a OpenRouter y a proveedores de modelos gratuitos |
 | EXPERIMENTAL_SOUND_STICKERS | true habilita audio experimental |
 | INSTAGRAM_POST_PROVIDER, APIDIRECT_API_KEY | Alternativa opcional para publicaciones |
 | STICKER_LEGACY_MAX_KIB | 1024 habilita presupuesto histórico solo para candidato de video; por defecto 500 |
