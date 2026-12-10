@@ -40,8 +40,10 @@ const HINTS={
     404:'modelo no disponible o sin endpoints; revisar OPENROUTER_MODEL y openrouter.ai/settings/privacy'
 };
 function failure(f,log){
-    // Solo estado HTTP: nunca se registran prompts, respuestas ni la clave.
-    log('IA: OpenRouter no respondió ('+f.status+')'+(HINTS[f.status]?': '+HINTS[f.status]:''));
+    // Nunca se registran prompts, respuestas ni la clave.
+    // El motivo lo redacta OpenRouter (p. ej. "free-models-per-day"); no contiene prompts ni claves.
+    const reason=String(f.detail||'').replace(/\s+/g,' ').slice(0,200);
+    log('IA: OpenRouter no respondió ('+f.status+')'+(HINTS[f.status]?': '+HINTS[f.status]:'')+(reason?' | motivo: '+reason:''));
     if(dailyLimit(f))return new UtilityError('Se agotó el límite diario gratuito de la IA. Intenta más tarde.');
     if(f.status===429)return new UtilityError('La IA está saturada en este momento. Intenta de nuevo en un minuto.');
     if([401,402,403].includes(f.status))return new UtilityError('La IA no está disponible en este momento.');
