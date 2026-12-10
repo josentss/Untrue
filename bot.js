@@ -46,7 +46,7 @@ const resourceTimer=setInterval(async()=>{
     }catch{logger.warn('No se pudo obtener resumen de recursos');}
     finally{resourceBusy=false;}
 },300000);resourceTimer.unref();
-const lightweight = new Set(['ping', 'menu', 'help', 'info', 'stats', 'bcv', 'usdt']);
+const lightweight = new Set(['ping', 'menu', 'help', 'info', 'stats', 'bcv', 'usdt', 'ia']);
 let socket, timer, connecting = false, stopping = false, attempts = 0, status = 'starting';
 let pendingCredentials = Promise.resolve();
 let generation = 0;

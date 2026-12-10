@@ -55,6 +55,7 @@ const commands = Object.assign(Object.create(null), {
     qr: qrGeneratorCommand,
     traducir: traducirCommand,
     trans: traducirCommand,
+    ia: async (sock, m, args) => (await import('./ia.js')).iaCommand(sock, m, args),
 
     s: mediaToStickerCommand,
     sticker: mediaToStickerCommand,
