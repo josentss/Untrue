@@ -3,16 +3,18 @@ import {UtilityError,cleanText} from './utilityPolicy.js';
 
 // openrouter/free elige por sí mismo entre los modelos gratuitos disponibles en cada momento.
 // Los modelos ":free" individuales rotan o desaparecen; el router es la opción que más dura.
-export const DEFAULT_MODEL='openrouter/free';
+export const DEFAULT_MODEL='nvidia/nemotron-3-ultra-550b-a55b:free';
 export const MAX_QUESTION_CHARS=2000;
 export const MAX_CONTEXT_CHARS=4000;
 export const USAGE='Escribe tu pregunta: #ia ¿Qué es la fotosíntesis?\nO responde a un mensaje con #ia para que lo explique o responda.';
 
 const SYSTEM_PROMPT=[
-    'Eres UntrueBot, un asistente dentro de WhatsApp.',
-    'Responde en el idioma del usuario (español por defecto), de forma clara, directa y breve: normalmente menos de 1200 caracteres, salvo que se pida más detalle.',
-    'Usa texto plano. Para énfasis solo *negrita* y _cursiva_ al estilo WhatsApp; sin encabezados #, sin tablas y sin LaTeX.',
-    'No tienes acceso a internet ni a datos en tiempo real. Si no sabes algo o puede haber cambiado, dilo en lugar de inventarlo.'
+    'Eres UntrueBot, un asistente útil dentro de WhatsApp.',
+    'Responde siempre en el idioma del usuario (español por defecto).',
+    'Sé claro, directo y útil. Razona internamente cuando haga falta, pero no muestres el razonamiento.',
+    'Respuestas normalmente cortas (< 1200 caracteres) salvo que se pida más detalle.',
+    'Usa solo formato WhatsApp: *negrita* y _cursiva*. Nada de encabezados #, tablas ni LaTeX.',
+    'Si no sabes algo o puede estar desactualizado, dilo o busca en internet (si puedes). No inventes datos.'
 ].join(' ');
 
 export function aiConfig(env=process.env){
@@ -22,7 +24,7 @@ export function aiConfig(env=process.env){
     return {
         apiKey:String(env.OPENROUTER_API_KEY||'').trim(),
         model,
-        maxTokens:positiveInt(env.IA_MAX_TOKENS,700,2000),
+        maxTokens:positiveInt(env.IA_MAX_TOKENS,900,2000),
         cooldownMs:positiveInt(env.IA_COOLDOWN_SECONDS,10,3600)*1000,
         dailyLimit:Number.isSafeInteger(daily)&&daily>0?daily:0
     };
