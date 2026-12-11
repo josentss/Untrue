@@ -1,5 +1,5 @@
 import {UtilityError} from '../core/utilityPolicy.js';
-import {DEFAULT_MODEL} from '../core/aiPolicy.js';
+import {DEFAULT_MODEL,FALLBACK_MODEL,DEFAULT_MAX_TOKENS} from '../core/aiPolicy.js';
 import {readBounded} from './socialHttp.js';
 
 // Endpoint fijo: la clave solo se envía aquí y no se sigue ninguna redirección (redirect:'error').
@@ -15,7 +15,9 @@ async function request({apiKey,model,messages,maxTokens,timeout,fetcher}){
         res=await fetcher(OPENROUTER_URL,{
             method:'POST',redirect:'error',signal:AbortSignal.timeout(timeout),
             headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json','X-Title':'UntrueBot'},
-            body:JSON.stringify({model,messages,max_tokens:maxTokens,temperature:0.6,stream:false})
+            // reasoning.effort:'low' pide poco razonamiento a los modelos que lo soportan (p. ej. Nemotron 3 Ultra),
+            // para que no agoten max_tokens pensando y devuelvan el contenido vacío. Los demás lo ignoran.
+            body:JSON.stringify({model,messages,max_tokens:maxTokens,temperature:0.6,stream:false,reasoning:{effort:'low'}})
         });
     }catch(e){return {status:isTimeout(e)?'timeout':'network'};}
     try{
@@ -52,19 +54,23 @@ function failure(f,log){
 
 /**
  * Pide una respuesta. Si el modelo configurado falla por algo transitorio (modelo retirado,
- * proveedor saturado, respuesta vacía, timeout), reintenta una vez con openrouter/free.
+ * proveedor saturado, respuesta vacía, timeout), reintenta una vez con FALLBACK_MODEL (openrouter/free).
  * No reintenta con clave inválida, saldo negativo ni límite diario agotado.
  */
-export async function askAi({apiKey,model=DEFAULT_MODEL,messages,maxTokens=700,fetcher=fetch,totalTimeout=50000,log=console.warn}={}){
+export async function askAi({apiKey,model=DEFAULT_MODEL,messages,maxTokens=DEFAULT_MAX_TOKENS,fetcher=fetch,totalTimeout=50000,log=console.warn}={}){
     if(!apiKey)throw new UtilityError('La IA no está configurada en este bot.');
     const deadline=Date.now()+totalTimeout;
     let last={status:'timeout'};
-    for(const candidate of [model, 'openrouter/free']){
-        const timeout=Math.min(38000,deadline-Date.now());
+    // new Set evita pedir dos veces el mismo modelo si OPENROUTER_MODEL ya es openrouter/free.
+    for(const candidate of [...new Set([model,FALLBACK_MODEL])]){
+        // 30 s por intento deja al menos ~20 s para el reintento dentro de los 50 s totales.
+        const timeout=Math.min(30000,deadline-Date.now());
         if(timeout<5000)break;
         const result=await request({apiKey,model:candidate,messages,maxTokens,timeout,fetcher});
         if(result.text)return result.text;
         last=result;
+        // Diagnóstico por intento (solo modelo y estado; nunca prompts ni respuestas).
+        log('IA: intento con '+candidate+' falló ('+result.status+')');
         if(fatal(last))break;
     }
     throw failure(last,log);

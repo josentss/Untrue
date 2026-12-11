@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {AiLimiter,aiConfig,buildMessages,cleanAnswer,DEFAULT_MODEL,MAX_QUESTION_CHARS} from '../core/aiPolicy.js';
+import {AiLimiter,aiConfig,buildMessages,cleanAnswer,DEFAULT_MODEL,DEFAULT_MAX_TOKENS,FALLBACK_MODEL,MAX_QUESTION_CHARS} from '../core/aiPolicy.js';
 import {askAi,OPENROUTER_URL} from '../services/openrouter.js';
 import {createIaCommand} from '../commands/ia.js';
 import {UtilityError} from '../core/utilityPolicy.js';
@@ -11,11 +11,11 @@ const silent=()=>{};
 
 test('config: valores por defecto, modelo inválido y límites',()=>{
     const d=aiConfig({});
-    assert.deepEqual(d,{apiKey:'',model:DEFAULT_MODEL,maxTokens:700,cooldownMs:10000,dailyLimit:0});
+    assert.deepEqual(d,{apiKey:'',model:DEFAULT_MODEL,maxTokens:DEFAULT_MAX_TOKENS,cooldownMs:10000,dailyLimit:0});
     assert.equal(aiConfig({OPENROUTER_MODEL:'  google/gemma-3-27b-it:free '}).model,'google/gemma-3-27b-it:free');
     for(const bad of ['bad model','x;rm -rf','../x','','a'.repeat(101)])assert.equal(aiConfig({OPENROUTER_MODEL:bad}).model,DEFAULT_MODEL);
     const c=aiConfig({OPENROUTER_API_KEY:' k ',IA_DAILY_LIMIT:'40',IA_COOLDOWN_SECONDS:'30',IA_MAX_TOKENS:'99999'});
-    assert.equal(c.apiKey,'k');assert.equal(c.dailyLimit,40);assert.equal(c.cooldownMs,30000);assert.equal(c.maxTokens,700);
+    assert.equal(c.apiKey,'k');assert.equal(c.dailyLimit,40);assert.equal(c.cooldownMs,30000);assert.equal(c.maxTokens,DEFAULT_MAX_TOKENS);
     assert.equal(aiConfig({IA_DAILY_LIMIT:'-3'}).dailyLimit,0);
 });
 test('prompt: pregunta sola, mensaje citado y validaciones',()=>{
@@ -58,7 +58,7 @@ test('OpenRouter: envía la clave solo al endpoint fijo, sin redirecciones, y de
     assert.equal(seen.init.redirect,'error');
     assert.equal(seen.init.headers.Authorization,'Bearer sk-test');
     const body=JSON.parse(seen.init.body);
-    assert.equal(body.model,'x/y:free');assert.equal(body.stream,false);assert.equal(body.max_tokens,700);
+    assert.equal(body.model,'x/y:free');assert.equal(body.stream,false);assert.equal(body.max_tokens,DEFAULT_MAX_TOKENS);assert.deepEqual(body.reasoning,{effort:'low'});
 });
 test('OpenRouter: reintenta con openrouter/free si el modelo fijado falla por algo transitorio',async()=>{
     for(const first of [()=>fail(404),()=>fail(503),()=>fail(429,'provider busy'),()=>ok('   '),()=>new Response('no json',{status:200})]){
@@ -66,8 +66,15 @@ test('OpenRouter: reintenta con openrouter/free si el modelo fijado falla por al
         const text=await askAi({apiKey:'k',model:'old/model:free',messages:[],log:silent,fetcher:async(_u,init)=>{
             models.push(JSON.parse(init.body).model);return models.length===1?first():ok('bien');
         }});
-        assert.equal(text,'bien');assert.deepEqual(models,['old/model:free',DEFAULT_MODEL]);
+        assert.equal(text,'bien');assert.deepEqual(models,['old/model:free',FALLBACK_MODEL]);
     }
+});
+test('OpenRouter: si el modelo ya es openrouter/free no se repite la misma solicitud',async()=>{
+    const models=[];
+    await assert.rejects(askAi({apiKey:'k',model:FALLBACK_MODEL,messages:[],log:silent,fetcher:async(_u,init)=>{
+        models.push(JSON.parse(init.body).model);return fail(500);
+    }}),/no pudo responder/);
+    assert.deepEqual(models,[FALLBACK_MODEL]);
 });
 test('OpenRouter: error dentro de un 200 y errores de red también se reintentan',async()=>{
     let n=0;
