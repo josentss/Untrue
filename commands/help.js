@@ -24,7 +24,8 @@ export async function helpCommand(sock, m) {
 • #usdt — Precio USDT
 • #qr [texto] — Generar QR
 • #traducir [destino] [origen opcional] — Traducir texto
-• #ia [pregunta] — Asistente de IA (o responde a un mensaje)
+• #ia [pregunta] — Asistente de IA (o responde a un mensaje o foto)
+• #img [descripción] — Generar imagen (con una foto, la edita)
 
 *Convertidores*
 • #s — Crear sticker cuadrado (máx. 15 s)

@@ -95,17 +95,17 @@ export function cleanAnswer(raw){
 
 // Protege la cuota gratuita (20 solicitudes/min y 50 o 1000/día en OpenRouter) y la cola ligera del bot.
 export class AiLimiter{
-    constructor({cooldownMs=10000,dailyLimit=0,maxActive=2,now=Date.now}={}){
-        this.cooldownMs=cooldownMs;this.dailyLimit=dailyLimit;this.maxActive=maxActive;this.now=now;
+    constructor({cooldownMs=10000,dailyLimit=0,maxActive=2,now=Date.now,label='#ia'}={}){
+        this.cooldownMs=cooldownMs;this.dailyLimit=dailyLimit;this.maxActive=maxActive;this.now=now;this.label=label;
         this.active=0;this.last=new Map();this.day='';this.count=0;
     }
     acquire(userId){
         const t=this.now(),day=new Date(t).toISOString().slice(0,10);
         if(day!==this.day){this.day=day;this.count=0;}
         const previous=this.last.get(userId);
-        if(previous!==undefined&&t-previous<this.cooldownMs)throw new UtilityError('Espera '+Math.ceil((this.cooldownMs-(t-previous))/1000)+' s antes de volver a usar #ia.');
+        if(previous!==undefined&&t-previous<this.cooldownMs)throw new UtilityError('Espera '+Math.ceil((this.cooldownMs-(t-previous))/1000)+' s antes de volver a usar '+this.label+'.');
         if(this.active>=this.maxActive)throw new UtilityError('La IA está ocupada. Intenta de nuevo en unos segundos.');
-        if(this.dailyLimit&&this.count>=this.dailyLimit)throw new UtilityError('Se alcanzó el límite diario de #ia. Intenta mañana.');
+        if(this.dailyLimit&&this.count>=this.dailyLimit)throw new UtilityError('Se alcanzó el límite diario de '+this.label+'. Intenta mañana.');
         this.active++;this.count++;
         this.last.delete(userId);this.last.set(userId,t);
         if(this.last.size>1000)for(const [id,time] of this.last){if(t-time<this.cooldownMs)break;this.last.delete(id);}

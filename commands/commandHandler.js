@@ -56,6 +56,8 @@ const commands = Object.assign(Object.create(null), {
     traducir: traducirCommand,
     trans: traducirCommand,
     ia: async (sock, m, args) => (await import('./ia.js')).iaCommand(sock, m, args),
+    img: async (sock, m, args) => (await import('./img.js')).imgCommand(sock, m, args),
+    imagen: async (sock, m, args) => (await import('./img.js')).imgCommand(sock, m, args),
 
     s: mediaToStickerCommand,
     sticker: mediaToStickerCommand,
