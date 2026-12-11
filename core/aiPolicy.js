@@ -9,6 +9,15 @@ export const FALLBACK_MODEL='openrouter/free';
 // Un modelo de razonamiento gasta tokens pensando antes de responder; con un tope bajo puede devolver
 // el contenido vacío. 1500 deja margen para razonar un poco y responder en menos de ~1200 caracteres.
 export const DEFAULT_MAX_TOKENS=1500;
+// Imágenes: Gemini (capa gratuita de Google AI Studio). Nemotron solo entiende texto.
+// gemini-2.5-* está deprecado para proyectos nuevos; estos dos son de la capa gratuita actual.
+// Si Google los retira, basta con cambiar GEMINI_MODEL en Railway.
+export const DEFAULT_VISION_MODEL='gemini-3.8-flash';
+export const FALLBACK_VISION_MODEL='gemini-3.5-flash-lite';
+// En Gemini los tokens de razonamiento cuentan dentro del máximo de salida; un ejercicio paso a paso necesita margen.
+export const DEFAULT_VISION_MAX_TOKENS=3000;
+export const MAX_IMAGE_BYTES=8*1024*1024;
+export const IMAGE_MIMES=Object.freeze(['image/jpeg','image/png','image/webp','image/heic','image/heif']);
 export const MAX_QUESTION_CHARS=2000;
 export const MAX_CONTEXT_CHARS=4000;
 export const USAGE='Escribe tu pregunta: #ia ¿Qué es la fotosíntesis?\nO responde a un mensaje con #ia para que lo explique o responda.';
@@ -20,6 +29,16 @@ const SYSTEM_PROMPT=[
     'Respuestas normalmente cortas (menos de 1200 caracteres) salvo que se pida más detalle.',
     'Usa solo formato WhatsApp: *negrita* y _cursiva_. Nada de encabezados #, tablas ni LaTeX.',
     'No tienes acceso a internet ni a datos en tiempo real. Si no sabes algo o puede haber cambiado, dilo. No inventes datos.'
+].join(' ');
+
+const DEFAULT_IMAGE_QUESTION='Resuelve los ejercicios de la imagen paso a paso. Si no hay ejercicios, describe la imagen y explica lo importante.';
+const VISION_SYSTEM_PROMPT=[
+    'Eres UntrueBot, un asistente útil dentro de WhatsApp.',
+    'Responde siempre en el idioma del usuario (español por defecto).',
+    'El usuario te envía una imagen. Si contiene ejercicios o problemas (matemáticas, física, química, etc.), resuélvelos paso a paso de forma clara y destaca el resultado final de cada uno. Si es otra cosa, responde lo que el usuario pregunte sobre ella.',
+    'Si una parte de la imagen es ilegible o ambigua, dilo en lugar de adivinar.',
+    'Usa solo formato WhatsApp: *negrita* y _cursiva_. Escribe las fórmulas en texto plano (por ejemplo x^2 + 3x = 0, sqrt(x), a/b). Nada de LaTeX, encabezados # ni tablas.',
+    'Sé conciso: no repitas el enunciado completo.'
 ].join(' ');
 
 export function aiConfig(env=process.env){
@@ -35,7 +54,28 @@ export function aiConfig(env=process.env){
     };
 }
 
+// Configuración aparte de aiConfig para no mezclar la clave de OpenRouter (texto) con la de Gemini (imágenes).
+export function visionConfig(env=process.env){
+    const requested=String(env.GEMINI_MODEL||'').trim();
+    const model=/^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/.test(requested)?requested:DEFAULT_VISION_MODEL;
+    return {
+        apiKey:String(env.GEMINI_API_KEY||'').trim(),
+        model,
+        maxTokens:positiveInt(env.IA_VISION_MAX_TOKENS,DEFAULT_VISION_MAX_TOKENS,8000)
+    };
+}
+
 const firstChars=(text,count)=>Array.from(text).slice(0,count).join('');
+
+// Pregunta del usuario (opcional) + texto citado (opcional) que acompañan a la imagen.
+export function buildVisionPrompt(question,context=''){
+    const q=cleanText(question),c=firstChars(cleanText(context),MAX_CONTEXT_CHARS);
+    if(Array.from(q).length>MAX_QUESTION_CHARS)throw new UtilityError('La pregunta es demasiado larga (máximo '+MAX_QUESTION_CHARS+' caracteres).');
+    const parts=[];
+    if(c)parts.push('Texto citado:\n"""\n'+c+'\n"""');
+    parts.push(q||DEFAULT_IMAGE_QUESTION);
+    return {system:VISION_SYSTEM_PROMPT,text:parts.join('\n\n')};
+}
 
 export function buildMessages(question,context=''){
     const q=cleanText(question),c=firstChars(cleanText(context),MAX_CONTEXT_CHARS);
