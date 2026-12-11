@@ -59,8 +59,8 @@ export async function askAi({apiKey,model=DEFAULT_MODEL,messages,maxTokens=700,f
     if(!apiKey)throw new UtilityError('La IA no está configurada en este bot.');
     const deadline=Date.now()+totalTimeout;
     let last={status:'timeout'};
-    for(const candidate of [model,DEFAULT_MODEL]){
-        const timeout=Math.min(35000,deadline-Date.now());
+    for(const candidate of [model, 'openrouter/free']){
+        const timeout=Math.min(38000,deadline-Date.now());
         if(timeout<5000)break;
         const result=await request({apiKey,model:candidate,messages,maxTokens,timeout,fetcher});
         if(result.text)return result.text;
