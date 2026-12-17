@@ -4,7 +4,7 @@ import {quotedText} from '../core/urls.js';
 import {senderIdentity} from '../core/identity.js';
 import {selectMedia,MediaError} from '../core/mediaTarget.js';
 import {UtilityError,textChunks} from '../core/utilityPolicy.js';
-import {AiLimiter,aiConfig,visionConfig,buildMessages,buildVisionPrompt,cleanAnswer,IMAGE_MIMES,MAX_IMAGE_BYTES} from '../core/aiPolicy.js';
+import {AiLimiter,aiConfig,visionConfig,buildMessages,buildVisionPrompt,cleanAnswer,DEFAULT_TEXT_MODEL,DEFAULT_TEXT_MAX_TOKENS,IMAGE_MIMES,MAX_IMAGE_BYTES} from '../core/aiPolicy.js';
 import {askAi} from '../services/openrouter.js';
 import {askGemini} from '../services/gemini.js';
 
@@ -38,7 +38,24 @@ export async function downloadImage({target,mimeType}){
     }
 }
 
-export function createIaCommand({getConfig=aiConfig,getVisionConfig=visionConfig,ask=askAi,askVision=askGemini,findImage=findImageTarget,loadImage=downloadImage,limiter}={}){
+export function createTextAsk({ask=askAi,askModel=askGemini}={}){
+    return async function({gemini,config,messages}){
+        if(gemini.apiKey){
+            const model=gemini.textModel||DEFAULT_TEXT_MODEL;
+            try{
+                // Sin modelo de respaldo dentro de Gemini: así el texto no gasta el cupo de Flash.
+                return await askModel({apiKey:gemini.apiKey,model,fallbackModel:model,image:null,
+                    system:messages[0].content,text:messages[1].content,maxTokens:DEFAULT_TEXT_MAX_TOKENS,totalTimeout:25000});
+            }catch(e){
+                // Lo bloqueado por seguridad no se reenvía a otro proveedor.
+                if(!(e instanceof UtilityError)||e.blocked||!config.apiKey)throw e;
+            }
+        }
+        return ask({apiKey:config.apiKey,model:config.model,maxTokens:config.maxTokens,messages});
+    };
+}
+
+export function createIaCommand({getConfig=aiConfig,getVisionConfig=visionConfig,ask=askAi,askVision=askGemini,askText=createTextAsk({ask}),findImage=findImageTarget,loadImage=downloadImage,limiter}={}){
     const initial=getConfig();
     const gate=limiter||new AiLimiter({cooldownMs:initial.cooldownMs,dailyLimit:initial.dailyLimit});
     return async function iaCommand(sock,m,args=[]){
@@ -50,7 +67,7 @@ export function createIaCommand({getConfig=aiConfig,getVisionConfig=visionConfig
             const who=senderIdentity(m.key)||m.key.participant||m.key.remoteJid;
             let raw;
             if(found){
-                // Con imagen: Gemini (Nemotron solo entiende texto).
+                // Con imagen: Gemini.
                 const vision=getVisionConfig();
                 if(!vision.apiKey)throw new UtilityError('El análisis de imágenes no está configurado en este bot.');
                 const prompt=buildVisionPrompt(question,context);
@@ -58,12 +75,12 @@ export function createIaCommand({getConfig=aiConfig,getVisionConfig=visionConfig
                 const image=await loadImage(found);
                 raw=await askVision({apiKey:vision.apiKey,model:vision.model,maxTokens:vision.maxTokens,system:prompt.system,text:prompt.text,image});
             }else{
-                // Sin imagen: OpenRouter, igual que antes.
-                // Sin clave el comando se desactiva solo; el resto del bot no se ve afectado.
-                if(!config.apiKey)throw new UtilityError('La IA no está configurada en este bot.');
+                // Sin imagen: Gemini primero y OpenRouter de respaldo. Basta con una de las dos claves.
+                const gemini=getVisionConfig();
+                if(!gemini.apiKey&&!config.apiKey)throw new UtilityError('La IA no está configurada en este bot.');
                 const messages=buildMessages(question,context);
                 release=gate.acquire(who);
-                raw=await ask({apiKey:config.apiKey,model:config.model,maxTokens:config.maxTokens,messages});
+                raw=await askText({gemini,config,messages});
             }
             const answer=cleanAnswer(raw);
             if(!answer)throw new UtilityError('La IA no pudo responder. Intenta de nuevo.');

@@ -1,21 +1,24 @@
 import {positiveInt} from './config.js';
 import {UtilityError,cleanText} from './utilityPolicy.js';
 
-// Modelo por defecto: Nemotron 3 Ultra (gratuito, de razonamiento, servido por un solo proveedor).
-// Los modelos ":free" individuales rotan o desaparecen; por eso, si falla, services/openrouter.js
-// reintenta una vez con FALLBACK_MODEL (openrouter/free elige por sí mismo entre los gratuitos disponibles).
-export const DEFAULT_MODEL='nvidia/nemotron-3-ultra-550b-a55b:free';
+// OpenRouter es el RESPALDO de texto (el principal es Gemini). Modelo gratuito por defecto: Nemotron 3.5 Super VL.
+// Los modelos ":free" rotan o desaparecen: se cambia con OPENROUTER_MODEL en Railway, sin tocar el código.
+// Si falla, services/openrouter.js reintenta una vez con FALLBACK_MODEL (openrouter/free).
+export const DEFAULT_MODEL='nvidia/nemotron-3.5-super-vl:free';
 export const FALLBACK_MODEL='openrouter/free';
 // Un modelo de razonamiento gasta tokens pensando antes de responder; con un tope bajo puede devolver
 // el contenido vacío. 1500 deja margen para razonar un poco y responder en menos de ~1200 caracteres.
 export const DEFAULT_MAX_TOKENS=1500;
-// Imágenes: Gemini (capa gratuita de Google AI Studio). Nemotron solo entiende texto.
+// Gemini (capa gratuita de Google AI Studio): texto e imágenes. Las cuotas son por modelo, así que el texto
+// usa solo Flash-Lite (cupo diario alto) y deja el cupo pequeño de Flash para los ejercicios en fotos.
 // gemini-2.5-* está deprecado para proyectos nuevos; estos dos son de la capa gratuita actual.
 // Si Google los retira, basta con cambiar GEMINI_MODEL en Railway.
 export const DEFAULT_VISION_MODEL='gemini-3.8-flash';
 export const FALLBACK_VISION_MODEL='gemini-3.5-flash-lite';
 // En Gemini los tokens de razonamiento cuentan dentro del máximo de salida; un ejercicio paso a paso necesita margen.
 export const DEFAULT_VISION_MAX_TOKENS=3000;
+export const DEFAULT_TEXT_MODEL='gemini-3.5-flash-lite';
+export const DEFAULT_TEXT_MAX_TOKENS=3000;
 export const MAX_IMAGE_BYTES=8*1024*1024;
 export const IMAGE_MIMES=Object.freeze(['image/jpeg','image/png','image/webp','image/heic','image/heif']);
 export const MAX_QUESTION_CHARS=2000;
@@ -54,11 +57,14 @@ export function aiConfig(env=process.env){
     };
 }
 
-// Configuración aparte de aiConfig para no mezclar la clave de OpenRouter (texto) con la de Gemini (imágenes).
+// Configuración de Gemini, aparte de aiConfig para no mezclar su clave con la de OpenRouter.
 export function visionConfig(env=process.env){
     const requested=String(env.GEMINI_MODEL||'').trim();
     const model=/^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/.test(requested)?requested:DEFAULT_VISION_MODEL;
+    const requestedText=String(env.GEMINI_TEXT_MODEL||'').trim();
+    const textModel=/^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/.test(requestedText)?requestedText:DEFAULT_TEXT_MODEL;
     return {
+        textModel,
         apiKey:String(env.GEMINI_API_KEY||'').trim(),
         model,
         maxTokens:positiveInt(env.IA_VISION_MAX_TOKENS,DEFAULT_VISION_MAX_TOKENS,8000)

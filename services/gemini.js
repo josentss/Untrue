@@ -24,7 +24,7 @@ async function request({apiKey,model,system,text,image,maxTokens,timeout,fetcher
             // La temperatura se deja por defecto: Google recomienda no bajarla en los modelos Gemini 3.
             body:JSON.stringify({
                 systemInstruction:{parts:[{text:system}]},
-                contents:[{role:'user',parts:[{inlineData:{mimeType:image.mimeType,data:image.data}},{text}]}],
+                contents:[{role:'user',parts:[...(image?[{inlineData:{mimeType:image.mimeType,data:image.data}}]:[]),{text}]}],
                 generationConfig:{maxOutputTokens:maxTokens}
             })
         });
@@ -49,31 +49,34 @@ const HINTS={
     403:'permiso denegado: revisar GEMINI_API_KEY y que Gemini esté disponible en tu región',
     404:'modelo no disponible: revisar GEMINI_MODEL'
 };
-function failure(f,log){
+function failure(f,log,isText){
     // Nunca se registran imágenes, prompts, respuestas ni la clave.
+    const tag=isText?'IA texto':'IA imágenes';
     const reason=String(f.detail||'').replace(/AIza[0-9A-Za-z_-]{20,}/g,'[clave]').replace(/\s+/g,' ').slice(0,200);
     const hint=keyRejected(f)?'clave rechazada: revisar GEMINI_API_KEY en Railway':HINTS[f.status];
-    log('IA imágenes: Gemini no respondió ('+f.status+')'+(hint?': '+hint:'')+(reason?' | motivo: '+reason:''));
-    if(keyRejected(f))return new UtilityError('La IA de imágenes no está disponible en este momento.');
-    if(dailyLimit(f))return new UtilityError('Se agotó el límite diario gratuito del análisis de imágenes. Intenta más tarde.');
+    log(tag+': Gemini no respondió ('+f.status+')'+(hint?': '+hint:'')+(reason?' | motivo: '+reason:''));
+    if(keyRejected(f))return new UtilityError(isText?'La IA no está disponible en este momento.':'La IA de imágenes no está disponible en este momento.');
+    if(dailyLimit(f))return new UtilityError(isText?'Se agotó el límite diario gratuito de la IA. Intenta más tarde.':'Se agotó el límite diario gratuito del análisis de imágenes. Intenta más tarde.');
     if(f.status===429)return new UtilityError('La IA está saturada en este momento. Intenta de nuevo en un minuto.');
-    if(badRequest(f))return new UtilityError('No pude analizar esa imagen. Prueba con otra foto más clara.');
-    return new UtilityError('La IA no pudo analizar la imagen. Intenta de nuevo.');
+    if(badRequest(f))return Object.assign(new UtilityError(isText?'No puedo responder a esa solicitud.':'No pude analizar esa imagen. Prueba con otra foto más clara.'),{blocked:f.status==='blocked'});
+    return new UtilityError(isText?'La IA no pudo responder. Intenta de nuevo.':'La IA no pudo analizar la imagen. Intenta de nuevo.');
 }
 
 /**
- * Analiza una imagen con Gemini. Si el modelo configurado falla por algo transitorio (modelo retirado,
+ * Pregunta a Gemini, con imagen o solo texto (image:null y fallbackModel a elección).
+ * Con imagen: Si el modelo configurado falla por algo transitorio (modelo retirado,
  * cuota agotada, saturación, respuesta vacía, timeout), reintenta una vez con FALLBACK_VISION_MODEL.
  * No reintenta con clave inválida, imagen rechazada o contenido bloqueado.
  * `image` es {mimeType,data} con data en base64.
  */
-export async function askGemini({apiKey,model=DEFAULT_VISION_MODEL,system,text,image,maxTokens=DEFAULT_VISION_MAX_TOKENS,fetcher=fetch,totalTimeout=60000,log=console.warn}={}){
-    if(!apiKey)throw new UtilityError('El análisis de imágenes no está configurado en este bot.');
-    if(!image?.data||!image?.mimeType)throw new UtilityError('No se pudo leer la imagen.');
+export async function askGemini({apiKey,model=DEFAULT_VISION_MODEL,system,text,image,maxTokens=DEFAULT_VISION_MAX_TOKENS,fetcher=fetch,totalTimeout=60000,log=console.warn,fallbackModel=FALLBACK_VISION_MODEL}={}){
+    const isText=image===null;
+    if(!apiKey)throw new UtilityError(isText?'La IA no está configurada en este bot.':'El análisis de imágenes no está configurado en este bot.');
+    if(!isText&&(!image?.data||!image?.mimeType))throw new UtilityError('No se pudo leer la imagen.');
     const deadline=Date.now()+totalTimeout;
     let last={status:'timeout'};
     // new Set evita pedir dos veces el mismo modelo si GEMINI_MODEL ya es el de respaldo.
-    for(const candidate of [...new Set([model,FALLBACK_VISION_MODEL])]){
+    for(const candidate of [...new Set([model,fallbackModel])]){
         // 35 s por intento deja al menos ~25 s para el reintento dentro de los 60 s totales.
         const timeout=Math.min(35000,deadline-Date.now());
         if(timeout<5000)break;
@@ -81,8 +84,8 @@ export async function askGemini({apiKey,model=DEFAULT_VISION_MODEL,system,text,i
         if(result.text)return result.text;
         last=result;
         // Diagnóstico por intento (solo modelo y estado; nunca imágenes ni respuestas).
-        log('IA imágenes: intento con '+candidate+' falló ('+result.status+')');
+        log((isText?'IA texto':'IA imágenes')+': intento con '+candidate+' falló ('+result.status+')');
         if(fatal(last))break;
     }
-    throw failure(last,log);
+    throw failure(last,log,isText);
 }
