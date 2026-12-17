@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {AiLimiter,aiConfig,visionConfig,buildMessages,buildVisionPrompt,cleanAnswer,DEFAULT_MODEL,DEFAULT_MAX_TOKENS,FALLBACK_MODEL,DEFAULT_VISION_MODEL,FALLBACK_VISION_MODEL,DEFAULT_VISION_MAX_TOKENS,MAX_QUESTION_CHARS} from '../core/aiPolicy.js';
 import {askGemini,geminiUrl,GEMINI_API_BASE} from '../services/gemini.js';
 import {askAi,OPENROUTER_URL} from '../services/openrouter.js';
-import {createIaCommand,findImageTarget} from '../commands/ia.js';
+import {createIaCommand,createTextAsk,findImageTarget} from '../commands/ia.js';
 import {UtilityError} from '../core/utilityPolicy.js';
 
 const ok=text=>new Response(JSON.stringify({choices:[{message:{content:text}}]}),{status:200});
@@ -168,7 +168,7 @@ const IMG={mimeType:'image/jpeg',data:'QUJD'};
 const ask1=(over={})=>({apiKey:'AIza-test-key',system:'sys',text:'resuelve',image:IMG,log:silent,...over});
 
 test('visión: config por defecto, modelo inválido y límites',()=>{
-    assert.deepEqual(visionConfig({}),{apiKey:'',model:DEFAULT_VISION_MODEL,maxTokens:DEFAULT_VISION_MAX_TOKENS});
+    assert.deepEqual(visionConfig({}),{apiKey:'',textModel:'gemini-3.5-flash-lite',model:DEFAULT_VISION_MODEL,maxTokens:DEFAULT_VISION_MAX_TOKENS});
     assert.equal(visionConfig({GEMINI_MODEL:' gemini-3.5-flash-lite '}).model,'gemini-3.5-flash-lite');
     for(const bad of ['bad model','x;rm','../x','','a'.repeat(61)])assert.equal(visionConfig({GEMINI_MODEL:bad}).model,DEFAULT_VISION_MODEL);
     const c=visionConfig({GEMINI_API_KEY:' g ',IA_VISION_MAX_TOKENS:'4000'});
@@ -308,4 +308,30 @@ test('comando: errores de descarga o de Gemini liberan el cupo y no filtran deta
     mode='ask';
     assert.equal(await cmd(sock,imageMsg(),[]),false);
     assert.equal(sent.at(-1).content.text,'La IA no está disponible en este momento.');assert.equal(limiter.active,0);
+});
+
+// Texto: Gemini principal, OpenRouter de respaldo
+const msgs=[{role:'system',content:'S'},{role:'user',content:'U'}];
+const keys={gemini:{apiKey:'g'},config:{apiKey:'o',model:'m',maxTokens:100},messages:msgs};
+
+test('Texto: Gemini responde sin imagen y no se llama a OpenRouter',async()=>{
+    let body,url;
+    const text=await createTextAsk({ask:async()=>assert.fail('no debía usarse'),
+        askModel:o=>askGemini({...o,fetcher:async(u,init)=>{url=u;body=JSON.parse(init.body);return gok('hola');}})})(keys);
+    assert.equal(text,'hola');assert.equal(url,geminiUrl('gemini-3.5-flash-lite'));
+    assert.deepEqual(body.contents[0].parts,[{text:'U'}]);
+});
+
+test('Texto: si Gemini falla se usa OpenRouter, sin gastar el cupo de Flash',async()=>{
+    let calls=0;
+    const text=await createTextAsk({ask:async()=>'respaldo',
+        askModel:o=>askGemini({...o,log:()=>{},fetcher:async()=>{calls++;return gfail(429,'Quota PerDay');}})})(keys);
+    assert.equal(text,'respaldo');assert.equal(calls,1);
+});
+
+test('Texto: un bloqueo de seguridad no se reenvía y sin clave de Gemini va directo a OpenRouter',async()=>{
+    const blocked=createTextAsk({ask:async()=>assert.fail('no debía usarse'),
+        askModel:o=>askGemini({...o,log:()=>{},fetcher:async()=>new Response(JSON.stringify({promptFeedback:{blockReason:'SAFETY'}}),{status:200})})});
+    await assert.rejects(blocked(keys),/No puedo responder/);
+    assert.equal(await createTextAsk({ask:async()=>'or',askModel:async()=>assert.fail('sin clave')})({...keys,gemini:{apiKey:''}}),'or');
 });
