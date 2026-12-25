@@ -1,0 +1,187 @@
+diff --git a/.env.example b/.env.example
+index fb617fc..4f32b28 100644
+--- a/.env.example
++++ b/.env.example
+@@ -9,6 +9,10 @@ NODE_ENV=production
+ # GALLERY_PYTHON=/opt/gallery-dl/bin/python
+ # LIBREOFFICE_PATH=libreoffice
+ # TZ=America/Caracas
++
++# Optional: link with an 8-character code instead of QR. Country code + number, digits only
++# (e.g. 573001234567). Leave empty to use QR. Ignored once the session is linked.
++PAIRING_PHONE=
+ LOG_LEVEL=info
+ BAILEYS_LOG_LEVEL=warn
+ MAX_MEDIA_JOBS=2
+diff --git a/README.md b/README.md
+index 737149b..de8cdf7 100644
+--- a/README.md
++++ b/README.md
+@@ -34,7 +34,7 @@ Las descargas admiten enlaces citados; YouTube y SoundCloud también búsquedas.
+ 1. Conectar el repositorio, seleccionar la rama de despliegue y utilizar Dockerfile/railway.toml.
+ 2. Mantener una réplica y un volumen persistente (habitualmente /data). Conservar AUTH_DIR y el directorio de sesión ya validados. Nunca arrancar dos bots con la misma sesión.
+ 3. Revisar .env.example. Railway asigna PORT. No publicar dominio si no se necesita.
+-4. Vincular por QR únicamente si es necesario, desde logs privados; no compartir QR ni archivos de credenciales.
++4. Vincular únicamente si es necesario, desde logs privados. Por defecto se muestra un QR; si se define PAIRING_PHONE (código de país + número, solo dígitos) se muestra un código de 8 caracteres para "Vincular con número de teléfono" (máximo 5 códigos por arranque). No compartir QR, código ni archivos de credenciales.
+ 5. /health verifica liveness aun sin vinculación. /ready responde 503 hasta la conexión. Reiniciar y confirmar persistencia.
+ 6. Para rollback, volver a la última imagen/commit estable con el mismo volumen y una sola instancia. No borrar ni modificar la sesión automáticamente.
+ 
+diff --git a/bot.js b/bot.js
+index 236dd97..5af306c 100644
+--- a/bot.js
++++ b/bot.js
+@@ -18,11 +18,15 @@ import { createSessionRecovery, disconnectCategory } from './core/waSessionRecov
+ import { installStatusAck, createReceiveHealth } from './core/waReceiveHealth.js';
+ import { createWaVersionStore } from './core/waVersionStore.js';
+ import { finishWaShutdown } from './core/waShutdown.js';
++import { createPairing, discardUnfinishedPairing, isLinked, normalizePairingPhone } from './core/waPairing.js';
+ 
+ const logger = Pino({ level: process.env.LOG_LEVEL || 'info', redact: ['key.remoteJid', 'key.participant', 'msgAttrs.from', 'msgAttrs.participant', 'qr'] });
+ const versionRecovery = createVersionRecovery({fetchVersion:fetchLatestWaWebVersion,logger,store:createWaVersionStore(authDir)});
+ const sessionRecovery = createSessionRecovery();
+ const receiveHealth = createReceiveHealth();
++const pairingPhone = normalizePairingPhone(process.env.PAIRING_PHONE);
++if (process.env.PAIRING_PHONE && !pairingPhone) logger.warn('PAIRING_PHONE no es válido (código de país + número); se usará QR');
++const pairing = createPairing({ phone: pairingPhone });
+ let syncTimer;
+ const protocolLogger = createProtocolLogger(logger, {level:process.env.BAILEYS_LOG_LEVEL || 'warn'});
+ const lag = monitorEventLoopDelay({ resolution: 20 }); lag.enable();
+@@ -77,6 +81,10 @@ export async function connectToWhatsApp() {
+         currentAuth = auth;
+         const { state, saveCreds } = auth;
+         if (stopping || epoch !== generation) return;
++        if (discardUnfinishedPairing(state.creds)) {
++            await saveCreds();
++            logger.info('Vinculación anterior incompleta descartada');
++        }
+         const version = await versionRecovery.resolve();
+         if (stopping || epoch !== generation || authFailed) return;
+         const sock = makeWASocket({
+@@ -102,13 +110,24 @@ export async function connectToWhatsApp() {
+         sock.ev.on('connection.update', update => {
+             if (epoch !== generation || stopping || authFailed || socket !== sock) return;
+             const { connection, qr, lastDisconnect } = update;
+-            if (qr) {
++            if (qr && pairing.enabled && !isLinked(state.creds)) {
++                status = 'awaiting_pairing_code';
++                pairing.request(sock).then(code => {
++                    if (!code || socket !== sock || stopping) return;
++                    const shown = code.slice(0, 4) + '-' + code.slice(4);
++                    logger.info('Código de vinculación: ' + shown + ' (WhatsApp > Dispositivos vinculados > Vincular con número de teléfono)');
++                }).catch(error => {
++                    if (socket !== sock || stopping) return;
++                    logger.warn({ code: error?.output?.statusCode }, 'No se pudo solicitar el código de vinculación');
++                    void Promise.resolve(sock.end(undefined)).catch(() => {});
++                });
++            } else if (qr) {
+                 status = 'awaiting_qr';
+                 logger.info('Escanea el QR desde Dispositivos vinculados');
+                 QRCode.generate(qr, { small: true });
+             }
+             if (connection === 'open') {
+-                attempts = 0; versionRecovery.connected(); sessionRecovery.connected(); socketOpen = true;
++                attempts = 0; pairing.connected(); versionRecovery.connected(); sessionRecovery.connected(); socketOpen = true;
+                 logger.info('WhatsApp: conexión abierta; comprobando notificaciones pendientes');
+             }
+             if(connection !== 'close') {
+@@ -143,6 +162,17 @@ export async function connectToWhatsApp() {
+                 jobs.cancelPending(epoch); lightJobs.cancelPending(epoch);
+                 const error = lastDisconnect?.error;
+                 const code = error?.output?.statusCode;
++                if (pairing.enabled && !isLinked(state.creds)) {
++                    if (pairing.exhausted()) {
++                        status = 'requires_attention';
++                        logger.warn({ code }, 'Códigos de vinculación agotados; revisa PAIRING_PHONE y reinicia el servicio');
++                        return;
++                    }
++                    // A rejected or expired code is not a logout: ask for a new one.
++                    if (code === DisconnectReason.loggedOut) {
++                        status = 'disconnected'; retry(false, 30000); return;
++                    }
++                }
+                 const recovery = sessionRecovery.closed(code);
+                 if (code === DisconnectReason.badSession && recovery) {
+                     const diagnostic = {code, category:disconnectCategory(error), attempt:recovery.attempt, connectedMs:recovery.connectedMs};
+diff --git a/core/waPairing.js b/core/waPairing.js
+new file mode 100644
+index 0000000..e3decfc
+--- /dev/null
++++ b/core/waPairing.js
+@@ -0,0 +1,41 @@
++// Linking by phone number (8-character code) as an alternative to QR.
++// Without PAIRING_PHONE the bot keeps using QR.
++
++export function normalizePairingPhone(value) {
++    const raw = String(value ?? '').trim();
++    if (!raw || !/^\+?[\d\s()-]+$/.test(raw)) return null;
++    const digits = raw.replace(/\D/g, '');
++    // International format: country code first, never a leading zero.
++    return /^[1-9]\d{7,14}$/.test(digits) ? digits : null;
++}
++
++// `account` only exists once WhatsApp confirms the link (QR or code).
++// `registered` is not reliable: QR sessions keep it false.
++export const isLinked = creds => Boolean(creds?.account);
++
++// requestPairingCode saves `me` before the phone accepts the code. Left in
++// the volume, Baileys would try to log in with it and receive a 401.
++export function discardUnfinishedPairing(creds) {
++    if (isLinked(creds) || !creds?.me) return false;
++    delete creds.me;
++    delete creds.pairingCode;
++    creds.registered = false;
++    return true;
++}
++
++export function createPairing({ phone, maxRequests = 5 } = {}) {
++    let requests = 0;
++    const requested = new WeakSet();
++    return {
++        enabled: Boolean(phone),
++        exhausted: () => requests >= maxRequests,
++        connected() { requests = 0; },
++        // Called on every `qr` event; requests a single code per socket.
++        async request(sock) {
++            if (!phone || requested.has(sock) || requests >= maxRequests) return null;
++            requested.add(sock);
++            requests++;
++            return sock.requestPairingCode(phone);
++        }
++    };
++}
+diff --git a/tests/waPairing.test.js b/tests/waPairing.test.js
+new file mode 100644
+index 0000000..72ef748
+--- /dev/null
++++ b/tests/waPairing.test.js
+@@ -0,0 +1,30 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { createPairing, discardUnfinishedPairing, normalizePairingPhone } from '../core/waPairing.js';
++
++test('phone accepts usual formats and rejects invalid values', () => {
++    assert.equal(normalizePairingPhone('+57 300-123-4567'), '573001234567');
++    for (const bad of [undefined, '', '03001234567', '123', 'abc573001234567']) {
++        assert.equal(normalizePairingPhone(bad), null);
++    }
++});
++test('only unfinished pairings are discarded; linked sessions stay intact', () => {
++    const pending = { me: { id: 'x' }, pairingCode: 'ABCD1234', registered: true };
++    assert.equal(discardUnfinishedPairing(pending), true);
++    assert.deepEqual(pending, { registered: false });
++    const qrSession = { me: { id: 'x' }, account: {}, registered: false };
++    assert.equal(discardUnfinishedPairing(qrSession), false);
++    assert.ok(qrSession.me);
++});
++test('one code per socket, bounded per process, reset on connection', async () => {
++    const pairing = createPairing({ phone: '573001234567', maxRequests: 2 });
++    const sock = () => ({ requestPairingCode: async () => 'ABCD1234' });
++    const first = sock();
++    assert.equal(await pairing.request(first), 'ABCD1234');
++    assert.equal(await pairing.request(first), null);
++    await pairing.request(sock());
++    assert.equal(pairing.exhausted(), true);
++    assert.equal(await pairing.request(sock()), null);
++    pairing.connected();
++    assert.equal(pairing.exhausted(), false);
++});

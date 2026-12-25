@@ -18,11 +18,15 @@ import { createSessionRecovery, disconnectCategory } from './core/waSessionRecov
 import { installStatusAck, createReceiveHealth } from './core/waReceiveHealth.js';
 import { createWaVersionStore } from './core/waVersionStore.js';
 import { finishWaShutdown } from './core/waShutdown.js';
+import { createPairing, discardUnfinishedPairing, isLinked, normalizePairingPhone } from './core/waPairing.js';
 
 const logger = Pino({ level: process.env.LOG_LEVEL || 'info', redact: ['key.remoteJid', 'key.participant', 'msgAttrs.from', 'msgAttrs.participant', 'qr'] });
 const versionRecovery = createVersionRecovery({fetchVersion:fetchLatestWaWebVersion,logger,store:createWaVersionStore(authDir)});
 const sessionRecovery = createSessionRecovery();
 const receiveHealth = createReceiveHealth();
+const pairingPhone = normalizePairingPhone(process.env.PAIRING_PHONE);
+if (process.env.PAIRING_PHONE && !pairingPhone) logger.warn('PAIRING_PHONE no es válido (código de país + número); se usará QR');
+const pairing = createPairing({ phone: pairingPhone });
 let syncTimer;
 const protocolLogger = createProtocolLogger(logger, {level:process.env.BAILEYS_LOG_LEVEL || 'warn'});
 const lag = monitorEventLoopDelay({ resolution: 20 }); lag.enable();
@@ -77,6 +81,10 @@ export async function connectToWhatsApp() {
         currentAuth = auth;
         const { state, saveCreds } = auth;
         if (stopping || epoch !== generation) return;
+        if (discardUnfinishedPairing(state.creds)) {
+            await saveCreds();
+            logger.info('Vinculación anterior incompleta descartada');
+        }
         const version = await versionRecovery.resolve();
         if (stopping || epoch !== generation || authFailed) return;
         const sock = makeWASocket({
@@ -102,13 +110,24 @@ export async function connectToWhatsApp() {
         sock.ev.on('connection.update', update => {
             if (epoch !== generation || stopping || authFailed || socket !== sock) return;
             const { connection, qr, lastDisconnect } = update;
-            if (qr) {
+            if (qr && pairing.enabled && !isLinked(state.creds)) {
+                status = 'awaiting_pairing_code';
+                pairing.request(sock).then(code => {
+                    if (!code || socket !== sock || stopping) return;
+                    const shown = code.slice(0, 4) + '-' + code.slice(4);
+                    logger.info('Código de vinculación: ' + shown + ' (WhatsApp > Dispositivos vinculados > Vincular con número de teléfono)');
+                }).catch(error => {
+                    if (socket !== sock || stopping) return;
+                    logger.warn({ code: error?.output?.statusCode }, 'No se pudo solicitar el código de vinculación');
+                    void Promise.resolve(sock.end(undefined)).catch(() => {});
+                });
+            } else if (qr) {
                 status = 'awaiting_qr';
                 logger.info('Escanea el QR desde Dispositivos vinculados');
                 QRCode.generate(qr, { small: true });
             }
             if (connection === 'open') {
-                attempts = 0; versionRecovery.connected(); sessionRecovery.connected(); socketOpen = true;
+                attempts = 0; pairing.connected(); versionRecovery.connected(); sessionRecovery.connected(); socketOpen = true;
                 logger.info('WhatsApp: conexión abierta; comprobando notificaciones pendientes');
             }
             if(connection !== 'close') {
@@ -143,6 +162,17 @@ export async function connectToWhatsApp() {
                 jobs.cancelPending(epoch); lightJobs.cancelPending(epoch);
                 const error = lastDisconnect?.error;
                 const code = error?.output?.statusCode;
+                if (pairing.enabled && !isLinked(state.creds)) {
+                    if (pairing.exhausted()) {
+                        status = 'requires_attention';
+                        logger.warn({ code }, 'Códigos de vinculación agotados; revisa PAIRING_PHONE y reinicia el servicio');
+                        return;
+                    }
+                    // A rejected or expired code is not a logout: ask for a new one.
+                    if (code === DisconnectReason.loggedOut) {
+                        status = 'disconnected'; retry(false, 30000); return;
+                    }
+                }
                 const recovery = sessionRecovery.closed(code);
                 if (code === DisconnectReason.badSession && recovery) {
                     const diagnostic = {code, category:disconnectCategory(error), attempt:recovery.attempt, connectedMs:recovery.connectedMs};

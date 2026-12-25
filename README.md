@@ -34,7 +34,7 @@ Las descargas admiten enlaces citados; YouTube y SoundCloud también búsquedas.
 1. Conectar el repositorio, seleccionar la rama de despliegue y utilizar Dockerfile/railway.toml.
 2. Mantener una réplica y un volumen persistente (habitualmente /data). Conservar AUTH_DIR y el directorio de sesión ya validados. Nunca arrancar dos bots con la misma sesión.
 3. Revisar .env.example. Railway asigna PORT. No publicar dominio si no se necesita.
-4. Vincular por QR únicamente si es necesario, desde logs privados; no compartir QR ni archivos de credenciales.
+4. Vincular únicamente si es necesario, desde logs privados. Por defecto se muestra un QR; si se define PAIRING_PHONE (código de país + número, solo dígitos) se muestra un código de 8 caracteres para "Vincular con número de teléfono" (máximo 5 códigos por arranque). No compartir QR, código ni archivos de credenciales.
 5. /health verifica liveness aun sin vinculación. /ready responde 503 hasta la conexión. Reiniciar y confirmar persistencia.
 6. Para rollback, volver a la última imagen/commit estable con el mismo volumen y una sola instancia. No borrar ni modificar la sesión automáticamente.
 
